@@ -27,3 +27,11 @@ def query_similar_jobs(embedding: list[float], top_k: int = 5):
     )
     return results
 
+def delete_job_embeddings(job_ids: list[str]):
+    """
+    Remove embeddings from the collection by id. Ids that aren't present are
+    silently ignored by ChromaDB, so this is safe to call with a mixed list.
+    """
+    if job_ids:
+        collection.delete(ids=job_ids)
+

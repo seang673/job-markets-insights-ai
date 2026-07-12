@@ -1,11 +1,36 @@
-from select import select
-from unittest import result
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import models, schemas
 
-#Create a new job posting
+
+def _norm(value: str | None) -> str:
+    return (value or "").strip().lower()
+
+
+#Look up an existing posting matching this one on its natural key
+#(title + company + location, case-insensitive). The same posting is
+#frequently re-returned when a role is re-scraped; matching here lets the
+#caller skip a duplicate insert (which would later become a duplicate
+#ChromaDB embedding, since each row is embedded under its own id).
+async def find_duplicate_posting(db: AsyncSession, job: schemas.JobPostingCreate):
+    result = await db.execute(
+        select(models.JobPosting).where(
+            func.lower(func.trim(models.JobPosting.title)) == _norm(job.title),
+            func.lower(func.trim(models.JobPosting.company)) == _norm(job.company),
+            func.lower(func.trim(func.coalesce(models.JobPosting.location, ""))) == _norm(job.location),
+        ).limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+#Create a new job posting, skipping the insert if an identical posting
+#already exists (returns the existing row in that case).
 async def create_job_posting(db: AsyncSession, job: schemas.JobPostingCreate):
+    existing = await find_duplicate_posting(db, job)
+    if existing:
+        return existing
+
     db_job = models.JobPosting(
         title=job.title,
         company=job.company,
