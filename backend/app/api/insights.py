@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,10 +45,10 @@ def _annualized_usd_midpoint(job):
 async def get_insights_overview(
     role: Optional[str] = None,
     seniority: Optional[str] = None,
+    days: Optional[int] = None,
     db: AsyncSession = Depends(async_get_db),
 ):
-    # Build base query. Both filters are optional and compose: omitting `role`
-    # aggregates across roles, omitting `seniority` aggregates across levels.
+    # Build base query. All filters are optional and compose.
     query = select(models.JobPosting)
 
     if role:
@@ -55,6 +56,10 @@ async def get_insights_overview(
 
     if seniority:
         query = query.where(models.JobPosting.seniority == seniority)
+
+    if days:
+        cutoff = datetime.now(tz=timezone.utc) - timedelta(days=days)
+        query = query.where(models.JobPosting.date_scraped >= cutoff)
 
     # Execute async query
     result = await db.execute(query)
