@@ -31,6 +31,19 @@ script, not part of CI. Several modules have `if __name__ == "__main__"` blocks
 for manual runs, but some call their entrypoints with no args and will error —
 they are not maintained entrypoints.
 
+### Maintenance scripts
+
+Run from `backend/` (they use the app's async session + the `vector_store/`
+path). Both default to a **dry run** and only mutate data with `--apply`:
+
+```bash
+python dedupe_jobs.py [--apply]              # remove duplicate job_postings rows + their embeddings
+python prune_orphan_embeddings.py [--apply]  # drop ChromaDB embeddings with no matching Postgres row
+```
+
+In this environment `pip install` hits an SSL cert error; work around it with
+`pip install <pkg> --trusted-host pypi.org --trusted-host files.pythonhosted.org`.
+
 ## Required environment (`.env` at repo root)
 
 `load_dotenv()` is called from the `backend/` cwd and walks up to the repo-root
@@ -47,7 +60,11 @@ The scrape pipeline is triggered by `POST /api/scrape?role=...` and runs
 synchronously end-to-end:
 
 1. **`app/ingestion/ingest_jobs.py`** → calls `scrape_jsearch` and writes raw
-   `JobPosting` rows via `crud.create_job_posting`.
+   `JobPosting` rows via `crud.create_job_posting`. That helper **de-duplicates
+   at insert**: `find_duplicate_posting` matches on `(title, company, location)`
+   case-insensitively and returns the existing row instead of inserting, so
+   re-scraping a role no longer piles up duplicates (which previously each became
+   their own ChromaDB embedding).
 2. **`app/scraping/jsearch_scraper.py`** → fetches postings from the JSearch
    RapidAPI endpoint. (The `fetch_job_details` LinkedIn-scraping helper exists
    but is not wired into the active pipeline.)
@@ -57,14 +74,18 @@ synchronously end-to-end:
    `seniority`, `summary`, then generates an embedding (`text-embedding-3-small`)
    and upserts it into ChromaDB.
 
-`GET /api/insights/overview?role=...&seniority=...` aggregates the enriched
-fields in Python (`collections.Counter`) — `skills_extracted`/`tech_stack` are
-stored as comma-joined strings and split back apart at query time. The Gradio
-frontend renders these as Plotly charts. Both query params are optional and
-compose: **omitting `role` aggregates across every posting**, and omitting
-`seniority` aggregates across levels. The Gradio dropdown's default "All Roles"
-option (`ALL_ROLES` in `app.py`) relies on this by calling the endpoint with no
-`role` param; a separate seniority dropdown drives the `seniority` filter.
+`GET /api/insights/overview?role=...&seniority=...&days=...` aggregates the
+enriched fields in Python (`collections.Counter`) — `skills_extracted`/`tech_stack`
+are stored as comma-joined strings and split back apart at query time. The Gradio
+frontend renders these as Plotly charts (data columns are the lowercase keys
+`name`/`count`/`level`; pass display titles via Plotly Express `labels=`, not by
+renaming `x`/`y`). All three query params are optional and compose: **omitting
+`role` aggregates across every posting**, omitting `seniority` aggregates across
+levels, and omitting `days` aggregates across all time. The Gradio dropdown's
+default "All Roles" option (`ALL_ROLES` in `app.py`) relies on this by calling the
+endpoint with no `role` param; separate seniority and "Time Window" dropdowns
+drive the other two filters (the window maps a label to a `days` int and filters
+on `date_scraped`).
 
 The same endpoint also returns a salary distribution (`salary_data` +
 `salary_group_by`) for a box-plot. Salary points are derived at query time by
@@ -81,7 +102,28 @@ delete button enabled (delete-all) but disables scraping, which is inherently
 role-specific. Note: delete only touches the Postgres table, not ChromaDB.
 
 Similarity search (`GET /api/similar/{job_id}`) re-embeds the stored job and
-queries ChromaDB by cosine distance.
+queries ChromaDB by cosine distance. **This HTTP endpoint has no caller** — the
+Gradio UI never hits it; the resume matcher below reuses the underlying
+`query_similar_jobs()` helper directly instead.
+
+### Resume matcher (`/explore` page)
+
+The Gradio second page (`demo.route("Resume Matcher", "/explore")` in `app.py`)
+lets a user upload a résumé and see the most similar stored jobs. Flow behind
+`POST /api/search/resume` (`app/api/resume.py`):
+
+1. Extract text — `pypdf` for `.pdf`, raw UTF-8 decode for `.txt`.
+2. `extract_resume_insights` (`app/llm/resume_extractor.py`) — a near-clone of
+   the job `extractor.py` (same `gpt-4o-mini`, strict-JSON pattern) that returns
+   `{title, tech_stack, skills, summary}`.
+3. `embed_job(...)` (reused unchanged from `embeddings/embedder.py`) →
+   `query_similar_jobs(top_k=10)` → **join the returned ChromaDB ids back to
+   Postgres** to hydrate full fields (ChromaDB metadata only stores
+   title/company/location/url).
+
+The frontend renders results as HTML "media cards" via a `gr.HTML` component
+(not Markdown) styled by CSS in `app.py`; cosine distance is shown as a match %
+(`round((1 - distance) * 100)`).
 
 ### Storage
 
@@ -91,7 +133,11 @@ queries ChromaDB by cosine distance.
   raises at import if it is unset.
 - **ChromaDB** (`backend/vector_store/`, committed to the repo) is a persistent
   local vector store, collection `jobs`, cosine space. Wrapped by
-  `embeddings/vector_store.py`.
+  `embeddings/vector_store.py`. Embeddings are keyed by `str(job.id)`.
+
+The two stores **drift**: `DELETE /api/jobs` and dedup only touch Postgres, so
+deleted postings leave orphaned embeddings behind (ChromaDB can hold far more
+vectors than there are rows). `prune_orphan_embeddings.py` reconciles them.
 
 There is **no migration tooling and no `Base.metadata.create_all`** call — the
 Postgres database and `job_postings` table must be provisioned manually before
@@ -105,8 +151,13 @@ the backend will work.
 - **`requirements.txt` is incomplete / inconsistent**: it lists `psycopg2-binary`
   but the code uses `asyncpg`, and omits runtime deps that are installed in the
   venv (fastapi, uvicorn, gradio, sqlalchemy, httpx, beautifulsoup4, plotly,
-  python-dotenv). Treat `backend/venv` as the source of truth for what's actually
-  installed.
+  python-dotenv, `pypdf` for résumé parsing). Treat `backend/venv` as the source
+  of truth for what's actually installed.
+- **Dead routes**: the `app/routes/jobs.py` CRUD router (`POST/GET /api/jobs`,
+  `GET /api/jobs/{id}`) and `GET /api/similar/{job_id}` have no caller — scraping
+  writes via `create_job_posting` directly, not over HTTP. Only `POST /api/scrape`,
+  `GET /api/insights/overview`, `DELETE /api/jobs`, and `POST /api/search/resume`
+  are actually exercised by the UI.
 - **CORS** in `app/main.py` still allows `http://localhost:5173` — leftover from
   a removed React frontend; the live UI is Gradio.
 - `process_jobs.py` marks jobs with no description as "processed" by setting all

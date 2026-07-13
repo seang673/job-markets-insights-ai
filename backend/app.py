@@ -526,7 +526,7 @@ with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
 
 # ---- Second page: Resume Job Matcher ---------------------------------------
 
-_MATCH_PROMPT = '<div class="match-empty">Upload a resume (.pdf or .txt) and click <b>Find Matching Jobs</b>.</div>'
+_MATCH_PROMPT = '<div class="match-empty">Upload a resume (.pdf or .txt) and click <b>Find Matching Jobs (past month) </b>.</div>'
 
 
 def _chips(raw, cls, limit=8):

@@ -25,14 +25,13 @@ Rules:
    (e.g. "Senior Software Engineer", "Data Scientist"). Use "Unknown" if not determinable.
 
 2. "tech_stack" MUST include ONLY concrete technologies:
-   - Programming languages, frameworks, libraries, databases, cloud platforms, DevOps tools
-   - First letter uppercase, rest lowercase (e.g. "Python", "Postgresql", "Aws")
+   - Such as programming languages, frameworks, libraries, databases, cloud platforms, DevOps tools
+   - Example values (e.g. "Python", "PostgreSQL", "AWS")
    - If none found, return an empty array.
 
 3. "skills" should include broader competencies:
    - Soft skills, methodologies (Agile, Scrum), domain knowledge, certifications
    - Do NOT include languages, frameworks, or tools here
-   - First letter uppercase, rest lowercase
    - If none found, return an empty array.
 
 4. "summary" must be a concise 2–3 sentence professional summary of the candidate's background.
