@@ -54,6 +54,12 @@ THEME = gr.themes.Soft(
 )
 
 CSS = """
+/* Hide Gradio's auto-generated multipage navbar (the default top-right "Home"
+   button). The Python-side gr.Navbar(visible=False, main_page_name=False) does
+   not reliably suppress it in this Gradio build, so we hide its wrapper here.
+   Our own header buttons live outside .nav-holder and are unaffected. */
+.nav-holder { display: none !important; }
+
 /* Soft gradient backdrop instead of flat white */
 .gradio-container {
     background: linear-gradient(160deg, #fefce8 0%, #f0f9ff 50%, #fdf2f8 100%) !important;
@@ -447,9 +453,10 @@ def delete_jobs(role, seniority, date_range=ALL_TIME):
 
 
 with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
-    # Multi-page app: suppress Gradio's auto-generated navbar so the custom
-    # top-right button below is the only navigation affordance.
-    gr.Navbar(visible=False)
+    # Multi-page app: suppress Gradio's auto-generated navbar (and its default
+    # "Home" page button via main_page_name=False) so the custom top-right button
+    # below is the only navigation affordance.
+    gr.Navbar(visible=False, main_page_name=False)
 
     with gr.Row(elem_id="header-row"):
         with gr.Column(scale=8):
@@ -526,7 +533,7 @@ with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
 
 # ---- Second page: Resume Job Matcher ---------------------------------------
 
-_MATCH_PROMPT = '<div class="match-empty">Upload a resume (.pdf or .txt) and click <b>Find Matching Jobs (past month) </b>.</div>'
+_MATCH_PROMPT = '<div class="match-empty">Upload a resume (.pdf or .txt) and click <b>Find Matching Jobs (Past Month) </b>.</div>'
 
 
 def _chips(raw, cls, limit=8):
@@ -597,7 +604,7 @@ def match_resume(file):
 
 
 with demo.route("Resume Matcher", "/explore", show_in_navbar=False):
-    gr.Navbar(visible=False)
+    gr.Navbar(visible=False, main_page_name=False)
     with gr.Row(elem_id="header-row"):
         with gr.Column(scale=8):
             gr.Markdown("# Resume Job Matcher", elem_id="app-title")
