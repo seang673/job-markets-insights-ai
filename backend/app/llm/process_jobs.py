@@ -33,6 +33,7 @@ async def process_unprocessed_jobs(db: AsyncSession):
     print(f"Found {len(jobs)} unprocessed jobs.")
 
     for job in jobs:
+        # If job description is missing, then we cannot extract insights. Mark as processed with empty fields.
         if not job.description:
             print(f"Job {job.id} has no description — marking as processed anyway.")
             job.skills_extracted = ""
@@ -52,7 +53,7 @@ async def process_unprocessed_jobs(db: AsyncSession):
             job.tech_stack = ", ".join(insights["tech_stack"])
 
 
-            # Embedding generation for job
+            # Embedding generation for job into ChromaDB
             embedding = await embed_job({
                 "title": job.title,
                 "company": job.company,

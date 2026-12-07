@@ -117,9 +117,16 @@ lets a user upload a résumé and see the most similar stored jobs. Flow behind
    the job `extractor.py` (same `gpt-4o-mini`, strict-JSON pattern) that returns
    `{title, tech_stack, skills, summary}`.
 3. `embed_job(...)` (reused unchanged from `embeddings/embedder.py`) →
-   `query_similar_jobs(top_k=10)` → **join the returned ChromaDB ids back to
-   Postgres** to hydrate full fields (ChromaDB metadata only stores
-   title/company/location/url).
+   `query_similar_jobs(...)` → **join the returned ChromaDB ids back to Postgres**
+   to hydrate full fields (ChromaDB metadata only stores title/company/location/url).
+
+Results are **restricted to jobs scraped within `_RECENT_DAYS` (30)**. ChromaDB
+has no timestamp in its metadata, so recency is enforced at query time on Postgres
+`date_scraped`, **not** by deleting old embeddings: the endpoint over-fetches a
+candidate pool (`candidate_k = max(top_k*5, 50)`) from ChromaDB, then the Postgres
+hydration query filters `date_scraped >= now - 30d` and the result loop trims back
+to `top_k`, preserving ChromaDB's nearest-first order. This keeps the vector store
+intact and avoids index-mutating writes on the read path.
 
 The frontend renders results as HTML "media cards" via a `gr.HTML` component
 (not Markdown) styled by CSS in `app.py`; cosine distance is shown as a match %
@@ -160,6 +167,12 @@ the backend will work.
   are actually exercised by the UI.
 - **CORS** in `app/main.py` still allows `http://localhost:5173` — leftover from
   a removed React frontend; the live UI is Gradio.
+- **Gradio multipage navbar**: `gr.Navbar(visible=False, main_page_name=False)`
+  does *not* reliably suppress the auto-generated top-right "Home" button in this
+  Gradio (6.x) build. It is hidden instead by a CSS rule in `app.py`'s `CSS`
+  string (`.nav-holder { display: none !important; }`). The app's real navigation
+  is two custom `gr.Button(link=...)` elements in the header row, outside
+  `.nav-holder`. Cross-page navigation uses `demo.route(...)` (`/` and `/explore`).
 - `process_jobs.py` marks jobs with no description as "processed" by setting all
   enrichment fields to empty strings, so they won't be retried.
 - **Compiled bytecode and the vector store are committed** (`__pycache__/*.pyc`,

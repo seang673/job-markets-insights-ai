@@ -2,6 +2,7 @@ import html
 import os
 import statistics
 
+import numpy as np
 import gradio as gr
 import requests
 import plotly.express as px
@@ -84,12 +85,27 @@ CSS = """
 
 /* Make the action buttons compact and natural-sized rather than full width */
 #action-row { align-items: flex-end; gap: 10px; }
-#scrape-btn, #delete-btn {
+#scrape-btn, #delete-btn, #clear-btn {
     max-width: 220px;
     font-weight: 600;
     border-radius: 10px;
     box-shadow: 0 1px 2px rgba(0,0,0,0.08);
 }
+/* Tight vertical stack: Clear Search sits directly above Scrape More Jobs */
+#scrape-col { gap: 6px; }
+
+/* Inline reconfirmation banner shown before the destructive delete fires */
+#delete-confirm-row {
+    align-items: center;
+    gap: 14px;
+    background: #fff1f2;
+    border: 1px solid #fecdd3;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-top: -6px;
+}
+#delete-confirm-text { flex-grow: 1; font-weight: 600; color: #9f1239; }
+#confirm-delete-btn, #cancel-delete-btn { max-width: 140px; }
 
 /* Stronger summary text */
 #summary-box { font-size: 1.05rem; }
@@ -316,34 +332,49 @@ def load_insights(role, seniority=ALL_SENIORITIES, date_range=ALL_TIME):
             color_discrete_sequence=px.colors.qualitative.Set2,
         ))
         # Show the mean line, spread overlaid points, and format pay as currency.
+        # hoveron="points" (scoped to the box trace only) disables hover on the
+        # box/whisker area entirely, leaving just the overlaid dots hoverable --
+        # each showing its own posting's salary. Positional Q1/median/Q3 hover is
+        # provided separately below via synthetic marker traces, since no native
+        # Plotly box option exposes per-statistic positional hover.
         salary_fig.update_traces(
+            selector=dict(type="box"),
             boxmean=True,
             jitter=0.4,
             pointpos=0,
             marker=dict(size=7, opacity=0.7),
-            hoveron="boxes",
-            hovertemplate=(
-                "<b>%{x}</b><br>"
-                "Median: $%{median:,.0f}<br>"
-                "Mean:   $%{mean:,.0f}<br>"
-                "Q3 (75th pct): $%{q3:,.0f}<br>"
-                "Q1 (25th pct): $%{q1:,.0f}<br>"
-                "Upper fence: $%{upperfence:,.0f}<br>"
-                "Lower fence: $%{lowerfence:,.0f}<br>"
-                "<extra></extra>"
-            ),
+            hoveron="points",
+            hovertemplate="<b>%{x}</b><br>$%{y:,.0f}<extra></extra>",
         )
+
+        # Invisible marker traces at each group's Q1/median/Q3 height so hovering
+        # near a specific line on the box shows just that one stat. np.percentile's
+        # default interpolation matches Plotly's default box quartilemethod, so
+        # these align exactly with the box's own rendered lines.
+        quartiles = {g: np.percentile(by_group[g], [25, 50, 75]) for g in order}
+        for stat_label, stat_index in (("Q1", 0), ("Median", 1), ("Q3", 2)):
+            salary_fig.add_trace(go.Scatter(
+                x=order,
+                y=[quartiles[g][stat_index] for g in order],
+                mode="markers",
+                marker=dict(opacity=0, size=20),
+                hovertemplate=f"{stat_label}: $" + "%{y:,.0f}<extra></extra>",
+                showlegend=False,
+                name="",
+            ))
+
         salary_fig.update_layout(
             showlegend=False,
             boxgap=0.4,
             xaxis_title=None,
             yaxis_title="Annual salary (USD)",
             yaxis=dict(tickprefix="$", tickformat=",.0f"),
+            hoverdistance=30,
         )
     else:
         # JSearch reports salary on only a minority of postings, so this can be
         # empty even when the other charts are populated.
-        salary_fig = _empty_fig("No salary data reported — scrape more jobs to populate the box-plot")
+        salary_fig = _empty_fig("No salary data reported — scrape more jobs to populate the box-plot with salary data")
 
     label = ALL_ROLES if role == ALL_ROLES else res["role"]
     sen_label = ALL_SENIORITIES if seniority == ALL_SENIORITIES else seniority
@@ -373,6 +404,11 @@ def load_view(role, seniority, date_range=ALL_TIME):
         gr.update(interactive=scrape_enabled),
         gr.update(interactive=True),
     )
+
+# Resets all three filters to their "All ..." sentinels and refreshes the view,
+# so clearing the search is a single click rather than three dropdown resets.
+def clear_search():
+    return (ALL_ROLES, ALL_SENIORITIES, ALL_TIME) + load_view(ALL_ROLES, ALL_SENIORITIES, ALL_TIME)
 
 #Scraping jobs and refreshing insights
 def scrape_and_refresh(role, seniority, date_range=ALL_TIME):
@@ -408,6 +444,14 @@ def scrape_and_refresh(role, seniority, date_range=ALL_TIME):
     )
 
     return (summary, skills_fig, tech_fig, seniority_fig, salary_fig, gr.update(value="Scrape More Jobs", interactive=True))
+
+#Reveals the inline reconfirmation banner, naming exactly what's about to be
+#deleted so the scope (e.g. "all roles") is clear before the user commits.
+def show_delete_confirm(role, seniority):
+    role_scope = "all roles" if role == ALL_ROLES else f"role **{role}**"
+    sen_scope = "" if seniority == ALL_SENIORITIES else f", seniority **{seniority}**"
+    msg = f"⚠️ Are you sure you want to delete all scraped jobs for {role_scope}{sen_scope}? This cannot be undone."
+    return gr.update(visible=True), msg
 
 #Delete jobs, narrowed by the active role and seniority filters. With both set
 #to their "All ..." sentinels this deletes every posting in the database.
@@ -502,13 +546,31 @@ with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
             value=ALL_TIME,
             scale=2,
         )
-        scrape_btn = gr.Button(
-            "Scrape More Jobs", variant="primary", size="sm",
-            scale=1, min_width=160, elem_id="scrape-btn",
-        )
+        with gr.Column(scale=1, min_width=160, elem_id="scrape-col"):
+            clear_btn = gr.Button(
+                "Clear Search", variant="secondary", size="sm",
+                elem_id="clear-btn",
+            )
+            scrape_btn = gr.Button(
+                "Scrape More Jobs", variant="primary", size="sm",
+                elem_id="scrape-btn",
+            )
         delete_btn = gr.Button(
             "Delete Scraped Jobs", variant="stop", size="sm",
             scale=1, min_width=160, elem_id="delete-btn",
+        )
+
+    # Hidden until "Delete Scraped Jobs" is clicked — reconfirming here keeps
+    # the destructive delete from firing on a single accidental click.
+    with gr.Row(visible=False, elem_id="delete-confirm-row") as delete_confirm_row:
+        delete_confirm_text = gr.Markdown(elem_id="delete-confirm-text")
+        confirm_delete_btn = gr.Button(
+            "Yes, Delete", variant="stop", size="sm",
+            scale=0, min_width=120, elem_id="confirm-delete-btn",
+        )
+        cancel_delete_btn = gr.Button(
+            "Cancel", variant="secondary", size="sm",
+            scale=0, min_width=120, elem_id="cancel-delete-btn",
         )
 
     summary = gr.Markdown(elem_id="summary-box")
@@ -529,7 +591,12 @@ with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
     seniority.change(load_view, inputs=[role, seniority, date_range], outputs=_outputs)
     date_range.change(load_view, inputs=[role, seniority, date_range], outputs=_outputs)
     scrape_btn.click(scrape_and_refresh, inputs=[role, seniority, date_range], outputs=_outputs)
-    delete_btn.click(delete_jobs, inputs=[role, seniority, date_range], outputs=_outputs)
+    delete_btn.click(show_delete_confirm, inputs=[role, seniority], outputs=[delete_confirm_row, delete_confirm_text])
+    cancel_delete_btn.click(lambda: gr.update(visible=False), inputs=None, outputs=delete_confirm_row)
+    confirm_delete_btn.click(delete_jobs, inputs=[role, seniority, date_range], outputs=_outputs).then(
+        lambda: gr.update(visible=False), inputs=None, outputs=delete_confirm_row
+    )
+    clear_btn.click(clear_search, inputs=[], outputs=[role, seniority, date_range] + _outputs)
 
 # ---- Second page: Resume Job Matcher ---------------------------------------
 
@@ -609,8 +676,11 @@ with demo.route("Resume Matcher", "/explore", show_in_navbar=False):
         with gr.Column(scale=8):
             gr.Markdown("# Resume Job Matcher", elem_id="app-title")
             gr.Markdown(
-                "Upload your resume and we'll find the most semantically similar jobs in the database.",
+                "Upload your resume and we'll find the provide the most recommended job openings based on your background.",
                 elem_id="app-subtitle",
+            )
+            gr.Markdown("(Be aware that recommendations are based off of jobs in our database, which may not be comprehensive.)",
+                elem_id="app-subtitle"
             )
         with gr.Column(scale=1, min_width=180, elem_id="nav-col"):
             gr.Button("← Market Insights", link="/", variant="secondary", size="sm", elem_id="nav-btn")

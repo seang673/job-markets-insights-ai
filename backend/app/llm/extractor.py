@@ -7,7 +7,7 @@ openai.api_key = os.getenv("OPENAI_API_KEY")
 
 load_dotenv()
 
-MODEL = "gpt-4o-mini"
+MODEL = "gpt-5.4-mini"
 
 system_prompt = """
 You are an AI system that extracts structured insights from job descriptions.
@@ -45,6 +45,7 @@ Rules for extraction:
    DO NOT include programming languages, frameworks, tools, or cloud platforms.
    For anything related to Agile or Scrum, just list "Agile" or "Scrum" without elaboration.
    For each word, the first letter should be uppercase, and the rest of the letters in the word should be lowercase.
+   If a one-word skill like CI/CD is mentioned, include it exactly as is, such as "CI/CD" or "DevOps". This is the only exception to the capitalization rule.
    Only include letters and spaces within the JSON response, don't add symbols like '-' or '/'
    If none are mentioned, return an empty array.
 
@@ -53,7 +54,7 @@ Rules for extraction:
 
 4. "summary" must be a concise 3 to 5 sentence summary of the role.
 
-Return ONLY valid JSON. No explanations.
+Return ONLY valid JSON in the defined format. No explanations.
 """
 
 async def extract_job_insights(description: str):

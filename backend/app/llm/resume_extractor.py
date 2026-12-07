@@ -6,7 +6,7 @@ import openai
 load_dotenv()
 openai.api_key = os.getenv("OPENAI_API_KEY")
 
-MODEL = "gpt-4o-mini"
+MODEL = "gpt-5.4-mini"
 
 _SYSTEM_PROMPT = """
 You are an AI system that extracts structured information from resumes.
@@ -24,7 +24,7 @@ Rules:
 1. "title" should be the candidate's current or most recent job title, or their inferred target role
    (e.g. "Senior Software Engineer", "Data Scientist"). Use "Unknown" if not determinable.
 
-2. "tech_stack" MUST include ONLY concrete technologies:
+2. "tech_stack" MUST be an array that includes ONLY concrete technologies:
    - Such as programming languages, frameworks, libraries, databases, cloud platforms, DevOps tools
    - Example values (e.g. "Python", "PostgreSQL", "AWS")
    - If none found, return an empty array.
