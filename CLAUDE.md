@@ -69,7 +69,7 @@ synchronously end-to-end:
    RapidAPI endpoint. (The `fetch_job_details` LinkedIn-scraping helper exists
    but is not wired into the active pipeline.)
 3. **`app/llm/process_jobs.py`** → finds rows missing enrichment, calls
-   `extract_job_insights` (OpenAI `gpt-4o-mini`, strict-JSON system prompt in
+   `extract_job_insights` (OpenAI `gpt-5.4-mini`, strict-JSON system prompt in
    `app/llm/extractor.py`) to fill `skills_extracted`, `tech_stack`,
    `seniority`, `summary`, then generates an embedding (`text-embedding-3-small`)
    and upserts it into ChromaDB.
@@ -99,7 +99,10 @@ otherwise by role.
 `DELETE /api/jobs` deletes postings for a given `role`, or — when `role` is
 omitted — **every** posting in the table. The Gradio "All Roles" view keeps the
 delete button enabled (delete-all) but disables scraping, which is inherently
-role-specific. Note: delete only touches the Postgres table, not ChromaDB.
+role-specific. Note: delete only touches the Postgres table, not ChromaDB. The
+Gradio delete button only reveals an inline "are you sure?" banner (two extra
+buttons, shown/hidden via component visibility) before calling the same
+endpoint — this is a client-side UX gate, not a server-side safeguard.
 
 Similarity search (`GET /api/similar/{job_id}`) re-embeds the stored job and
 queries ChromaDB by cosine distance. **This HTTP endpoint has no caller** — the
@@ -114,7 +117,7 @@ lets a user upload a résumé and see the most similar stored jobs. Flow behind
 
 1. Extract text — `pypdf` for `.pdf`, raw UTF-8 decode for `.txt`.
 2. `extract_resume_insights` (`app/llm/resume_extractor.py`) — a near-clone of
-   the job `extractor.py` (same `gpt-4o-mini`, strict-JSON pattern) that returns
+   the job `extractor.py` (same `gpt-5.4-mini`, strict-JSON pattern) that returns
    `{title, tech_stack, skills, summary}`.
 3. `embed_job(...)` (reused unchanged from `embeddings/embedder.py`) →
    `query_similar_jobs(...)` → **join the returned ChromaDB ids back to Postgres**
@@ -156,10 +159,11 @@ the backend will work.
   and `openai.Embedding.create`. Do not upgrade to the 1.x SDK without rewriting
   these call sites.
 - **`requirements.txt` is incomplete / inconsistent**: it lists `psycopg2-binary`
-  but the code uses `asyncpg`, and omits runtime deps that are installed in the
-  venv (fastapi, uvicorn, gradio, sqlalchemy, httpx, beautifulsoup4, plotly,
-  python-dotenv, `pypdf` for résumé parsing). Treat `backend/venv` as the source
-  of truth for what's actually installed.
+  but the code uses `asyncpg`, lists `pinecone-client`/`pinecone-plugin-interface`
+  that nothing imports (the actual vector store is ChromaDB), and omits runtime
+  deps that are installed in the venv (fastapi, uvicorn, gradio, httpx,
+  beautifulsoup4, plotly, `pypdf` for résumé parsing). Treat `backend/venv` as
+  the source of truth for what's actually installed.
 - **Dead routes**: the `app/routes/jobs.py` CRUD router (`POST/GET /api/jobs`,
   `GET /api/jobs/{id}`) and `GET /api/similar/{job_id}` have no caller — scraping
   writes via `create_job_posting` directly, not over HTTP. Only `POST /api/scrape`,
@@ -175,7 +179,10 @@ the backend will work.
   `.nav-holder`. Cross-page navigation uses `demo.route(...)` (`/` and `/explore`).
 - `process_jobs.py` marks jobs with no description as "processed" by setting all
   enrichment fields to empty strings, so they won't be retried.
-- **Compiled bytecode and the vector store are committed** (`__pycache__/*.pyc`,
-  `backend/vector_store/chroma.sqlite3` and its `*.bin` files), so they show up
-  as modified on nearly every run. They are not in `.gitignore`; avoid bundling
-  these incidental changes into unrelated commits.
+- **The vector store is tracked in git and drifts into unrelated commits**:
+  `.gitignore` has a `chroma_store/` entry that doesn't match the actual
+  `backend/vector_store/` directory name, so `chroma.sqlite3` and its per-collection
+  `*.bin` files are committed. Any scrape/embed run rewrites these binary files,
+  so they show up as diffs in nearly every commit — avoid bundling them into
+  unrelated changes, or fix the `.gitignore` entry. (`__pycache__/` itself *is*
+  correctly ignored and untracked.)
