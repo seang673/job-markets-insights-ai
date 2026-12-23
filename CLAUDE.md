@@ -10,7 +10,9 @@ aggregate insights (top skills, tech stack, seniority) in a Gradio UI.
 
 This is a **two-process app**: a FastAPI backend (port 8000) and a Gradio
 frontend (`backend/app.py`) that talks to the backend over HTTP at
-`http://localhost:8000`. Both must be running.
+`http://127.0.0.1:8000` (the `API` constant). Both must be running. Keep it
+`127.0.0.1`, not `localhost`: on this Windows setup `localhost` tries IPv6 `::1`
+first and uvicorn listens on IPv4 only, which added ~2s to every backend call.
 
 ## Running
 
@@ -109,6 +111,32 @@ queries ChromaDB by cosine distance. **This HTTP endpoint has no caller** — th
 Gradio UI never hits it; the resume matcher below reuses the underlying
 `query_similar_jobs()` helper directly instead.
 
+### AI summary bot (Market Insights page only)
+
+A fixed bottom-right sparkle button (`ai_fab`) opens an orange SVG bot
+(`AI_BOT_SVG` in `app.py`) whose speech bubble types out a one-shot summary of
+the current query. It is not a chatbot: no user input. Flow:
+
+1. `GET /api/insights/summary?role&seniority&days` (`app/api/insights.py`) runs
+   the same `_aggregate()` helper as `/insights/overview`, so the summary and the
+   charts always describe identical data. It condenses salary points to
+   min/median/max plus per-group medians (`_salary_summary`).
+2. No data (zero postings, or no skills and no tech) → returns a fixed
+   "more role data is needed" message with **no LLM call**.
+3. Otherwise `generate_insights_summary` (`app/llm/summarizer.py`, `gpt-5.4-mini`,
+   legacy SDK, run via `asyncio.to_thread`) writes plain text (no markdown, since
+   half-typed `**` renders badly) grounded strictly in the JSON: overview, top
+   skills/tech with counts, and 3 tips that each cite a skill/tech from the data.
+
+Frontend wiring: `toggle_bot` / `reset_bot` are `queue=False` instant state flips;
+`stream_summary` is a generator chained with `.then` that yields one character
+per step (the typewriter effect). The bot's mood (`thinking`/`talking`/`idle`) is
+driven by `elem_classes` on `#ai-bot`, so per-character updates only re-render
+the bubble. A per-session counter (`_bot_gen`) stops a stale typewriter loop when
+the user closes the bot or changes the query. Any dropdown change, scrape or
+delete hides and resets the bot, because its summary describes a single query.
+The components live only in the main `gr.Blocks`, never in the `/explore` route.
+
 ### Resume matcher (`/explore` page)
 
 The Gradio second page (`demo.route("Resume Matcher", "/explore")` in `app.py`)
@@ -167,8 +195,8 @@ the backend will work.
 - **Dead routes**: the `app/routes/jobs.py` CRUD router (`POST/GET /api/jobs`,
   `GET /api/jobs/{id}`) and `GET /api/similar/{job_id}` have no caller — scraping
   writes via `create_job_posting` directly, not over HTTP. Only `POST /api/scrape`,
-  `GET /api/insights/overview`, `DELETE /api/jobs`, and `POST /api/search/resume`
-  are actually exercised by the UI.
+  `GET /api/insights/overview`, `GET /api/insights/summary`, `DELETE /api/jobs`,
+  and `POST /api/search/resume` are actually exercised by the UI.
 - **CORS** in `app/main.py` still allows `http://localhost:5173` — leftover from
   a removed React frontend; the live UI is Gradio.
 - **Gradio multipage navbar**: `gr.Navbar(visible=False, main_page_name=False)`
