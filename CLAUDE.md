@@ -48,8 +48,9 @@ In this environment `pip install` hits an SSL cert error; work around it with
 
 ## Required environment (`.env` at repo root)
 
-`load_dotenv()` is called from the `backend/` cwd and walks up to the repo-root
-`.env` (which is gitignored).
+`load_dotenv()` is called from modules under `backend/` and walks up to the
+repo-root `.env` (which is gitignored). There is no `backend/.env`, despite what
+the `RuntimeError` message in `app/db/database.py` says.
 
 - `OPENAI_API_KEY` — used for both LLM extraction and embeddings.
 - `JSEARCH_API_KEY` — RapidAPI key for the JSearch job-search API.
@@ -64,17 +65,39 @@ synchronously end-to-end:
 1. **`app/ingestion/ingest_jobs.py`** → calls `scrape_jsearch` and writes raw
    `JobPosting` rows via `crud.create_job_posting`. That helper **de-duplicates
    at insert**: `find_duplicate_posting` matches on `(title, company, location)`
-   case-insensitively and returns the existing row instead of inserting, so
-   re-scraping a role no longer piles up duplicates (which previously each became
-   their own ChromaDB embedding).
+   (lowercased and whitespace-trimmed) and returns the existing row instead of
+   inserting. The existing row is returned **untouched**, so a re-scraped posting
+   keeps its original `role`, `date_scraped`, description and salary. It does
+   not show up under a second role's query, and it can age out of the time-window
+   and résumé-recency filters even though JSearch still lists it.
 2. **`app/scraping/jsearch_scraper.py`** → fetches postings from the JSearch
-   RapidAPI endpoint. (The `fetch_job_details` LinkedIn-scraping helper exists
-   but is not wired into the active pipeline.)
-3. **`app/llm/process_jobs.py`** → finds rows missing enrichment, calls
-   `extract_job_insights` (OpenAI `gpt-5.4-mini`, strict-JSON system prompt in
-   `app/llm/extractor.py`) to fill `skills_extracted`, `tech_stack`,
-   `seniority`, `summary`, then generates an embedding (`text-embedding-3-small`)
-   and upserts it into ChromaDB.
+   RapidAPI endpoint. It fetches a single page per scrape (`num_pages=1`, `page=1`),
+   so each scrape adds only about one page of results. `source` is hard-coded to
+   `"linkedin"` in `ingest_jobs.py` even though the data comes from JSearch. (The
+   `fetch_job_details` LinkedIn-scraping helper exists but is not wired into the
+   active pipeline.)
+3. **`app/llm/process_jobs.py`** → `process_unprocessed_jobs` selects **every row
+   in the table** (not only the rows just inserted) where any of
+   `skills_extracted`, `tech_stack`, `seniority` or `summary` is NULL or `""`.
+   For each one it calls `extract_job_insights` (OpenAI `gpt-5.4-mini`, strict-JSON
+   system prompt in `app/llm/extractor.py`), generates an embedding
+   (`text-embedding-3-small`), upserts it into ChromaDB, then commits. There is no
+   "processed" flag: a row counts as processed only when all four fields are
+   non-empty. Known gaps that follow from this:
+   - Rows with no description get all four fields set to `""`, which still
+     matches the query. They are picked up again on every scrape (no LLM call,
+     just a wasted commit).
+   - If the LLM legitimately returns an empty list (e.g. `tech_stack: []` for a
+     non-technical role), `", ".join([])` stores `""`. That row is **sent to the
+     LLM and re-embedded again on every scrape, for any role**.
+   - The `except` block has no `db.rollback()`. If extraction succeeds but
+     embedding or upsert fails, the job's fields stay dirty in the session and
+     the *next* job's `commit()` saves them. The row then looks processed but has
+     no ChromaDB vector, so it is never retried and the résumé matcher can't find
+     it.
+   - The OpenAI calls are synchronous (legacy SDK) inside `async` functions, so
+     they block the event loop for the length of the scrape. Only the summarizer
+     wraps its call in `asyncio.to_thread`.
 
 `GET /api/insights/overview?role=...&seniority=...&days=...` aggregates the
 enriched fields in Python (`collections.Counter`) — `skills_extracted`/`tech_stack`
@@ -98,10 +121,13 @@ drops parses outside `_MIN_ANNUAL`/`_MAX_ANNUAL` sanity bounds. Grouping is
 adaptive: when a single `role` is in view the box-plot groups by seniority,
 otherwise by role.
 
-`DELETE /api/jobs` deletes postings for a given `role`, or — when `role` is
-omitted — **every** posting in the table. The Gradio "All Roles" view keeps the
-delete button enabled (delete-all) but disables scraping, which is inherently
-role-specific. Note: delete only touches the Postgres table, not ChromaDB. The
+`DELETE /api/jobs` (defined in `app/routes/jobs.py`, not `app/api/`) takes
+optional `role` and `seniority` filters that compose like the insights filters.
+Omitting both deletes **every** posting in the table. The Gradio delete button
+passes the current role and seniority dropdown values (dropping each one that is
+at its "All ..." sentinel). It ignores the time window. The "All Roles" view
+keeps the delete button enabled (delete-all) but disables scraping, which is
+inherently role-specific. Note: delete only touches the Postgres table, not ChromaDB. The
 Gradio delete button only reveals an inline "are you sure?" banner (two extra
 buttons, shown/hidden via component visibility) before calling the same
 endpoint — this is a client-side UX gate, not a server-side safeguard.
@@ -186,15 +212,17 @@ the backend will work.
 - **Legacy OpenAI SDK** (`openai==0.28.1`): code uses `openai.ChatCompletion.create`
   and `openai.Embedding.create`. Do not upgrade to the 1.x SDK without rewriting
   these call sites.
-- **`requirements.txt` is incomplete / inconsistent**: it lists `psycopg2-binary`
+- **`requirements.txt` (at the repo root, not in `backend/`) is incomplete / inconsistent**: it lists `psycopg2-binary`
   but the code uses `asyncpg`, lists `pinecone-client`/`pinecone-plugin-interface`
   that nothing imports (the actual vector store is ChromaDB), and omits runtime
   deps that are installed in the venv (fastapi, uvicorn, gradio, httpx,
   beautifulsoup4, plotly, `pypdf` for résumé parsing). Treat `backend/venv` as
   the source of truth for what's actually installed.
-- **Dead routes**: the `app/routes/jobs.py` CRUD router (`POST/GET /api/jobs`,
-  `GET /api/jobs/{id}`) and `GET /api/similar/{job_id}` have no caller — scraping
-  writes via `create_job_posting` directly, not over HTTP. Only `POST /api/scrape`,
+- **Dead routes**: in `app/routes/jobs.py`, `POST /api/jobs`, `GET /api/jobs` and
+  `GET /api/jobs/{id}` have no caller (the `DELETE` in that same file *is* live).
+  `GET /api/similar/{job_id}` has no caller either. Scraping writes via
+  `create_job_posting` directly, not over HTTP; the `API_URL` constant in
+  `ingest_jobs.py` is unused. Only `POST /api/scrape`,
   `GET /api/insights/overview`, `GET /api/insights/summary`, `DELETE /api/jobs`,
   and `POST /api/search/resume` are actually exercised by the UI.
 - **CORS** in `app/main.py` still allows `http://localhost:5173` — leftover from
@@ -205,8 +233,11 @@ the backend will work.
   string (`.nav-holder { display: none !important; }`). The app's real navigation
   is two custom `gr.Button(link=...)` elements in the header row, outside
   `.nav-holder`. Cross-page navigation uses `demo.route(...)` (`/` and `/explore`).
-- `process_jobs.py` marks jobs with no description as "processed" by setting all
-  enrichment fields to empty strings, so they won't be retried.
+- **Leftovers that do nothing**: the root `package.json` / `node_modules`
+  (React type definitions from the removed frontend), the empty `backend/ui/`,
+  `backend/app/utils/` and `.github/modernize/` directories, and the
+  `JobPosting.embedding_id` column, which is never written. ChromaDB is keyed by
+  `str(job.id)` instead.
 - **The vector store is tracked in git and drifts into unrelated commits**:
   `.gitignore` has a `chroma_store/` entry that doesn't match the actual
   `backend/vector_store/` directory name, so `chroma.sqlite3` and its per-collection

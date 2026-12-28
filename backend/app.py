@@ -1,5 +1,6 @@
 import html
 import os
+import re
 import statistics
 import time
 from urllib.parse import quote
@@ -664,6 +665,10 @@ CSS += """
     box-shadow: 0 0 0 4px rgba(251,146,60,0.30), 0 6px 18px rgba(249,115,22,0.30) !important;
 }
 #ai-fab.active::after { opacity: 0; }
+/* Disabled until the page-load handler enables it (see demo.load below), so a
+   click before Gradio has wired up events can't be silently dropped. */
+#ai-fab:disabled { opacity: 0.55; cursor: progress; transform: none !important; }
+#ai-fab:disabled::after { opacity: 0 !important; }
 
 /* ---- AI summary: bot + speech bubble panel ---- */
 #ai-panel {
@@ -716,6 +721,7 @@ CSS += """
     min-width: 0 !important;
     max-height: 56vh;
     overflow-y: auto !important;
+    scrollbar-gutter: stable;
     background: #fff !important;
     border: 1.5px solid #fed7aa !important;
     border-radius: 18px !important;
@@ -737,8 +743,9 @@ CSS += """
     height: 15px;
     background: url("__SPARKLE__") center / contain no-repeat;
 }
-.ai-scope { font-size: 0.78rem; color: #94a3b8; margin: 2px 30px 10px 0; }
+.ai-scope { font-size: 0.78rem; color: #94a3b8; margin: 2px 44px 10px 0; }
 .ai-text { white-space: pre-wrap; font-size: 0.92rem; line-height: 1.55; color: #334155; }
+.ai-text strong { font-weight: 700; color: #1e293b; }
 .ai-caret {
     display: inline-block;
     width: 7px;
@@ -771,7 +778,8 @@ CSS += """
 #ai-close {
     position: absolute !important;
     top: 10px;
-    right: 10px;
+    /* clear of #ai-bubble's vertical scrollbar (~12px) plus a gap */
+    right: 22px;
     z-index: 3;
     width: 26px !important;
     height: 26px !important;
@@ -861,6 +869,19 @@ def _scope_label(role, seniority, date_range):
     return " · ".join([role or ALL_ROLES, seniority or ALL_SENIORITIES, date_range or ALL_TIME])
 
 
+# A short label at the start of a line ending in a colon, e.g. "Top skills:",
+# "Top tech (languages/frameworks):", "How to stand out:". Excludes bullets
+# ("•") and sentences (no "." before the colon). Bolded at render time because
+# the summarizer deliberately returns plain text: half-typed markdown "**"
+# would flash during the typewriter effect, whereas this regex simply starts
+# matching the moment the colon is typed.
+_LABEL_RE = re.compile(r"^([A-Z][^:\n•.]{0,45}:)", re.MULTILINE)
+
+
+def _bold_labels(escaped_text):
+    return _LABEL_RE.sub(r"<strong>\1</strong>", escaped_text)
+
+
 def _bubble_html(scope, body="", state="text", footnote=""):
     head = (
         '<div class="ai-head"><span class="ai-mini"></span>AI Summary</div>'
@@ -871,7 +892,7 @@ def _bubble_html(scope, body="", state="text", footnote=""):
                 '<span class="ai-dots"><i></i><i></i><i></i></span></div>')
     else:
         caret = '<span class="ai-caret"></span>' if state == "typing" else ""
-        main = f'<div class="ai-text">{html.escape(body)}{caret}</div>'
+        main = f'<div class="ai-text">{_bold_labels(html.escape(body))}{caret}</div>'
     foot = f'<div class="ai-foot">{html.escape(footnote)}</div>' if footnote else ""
     return head + main + foot
 
@@ -1057,18 +1078,34 @@ with gr.Blocks(theme=THEME, css=CSS, title="Job Market Insights") as demo:
     # AI summary bot: fixed bottom-right, defined only in this page's Blocks so
     # it never appears on /explore.
     bot_open = gr.State(False)
-    ai_fab = gr.Button("", elem_id="ai-fab", elem_classes=["idle"])
+    # Starts disabled; enabled by an instant load handler below once Gradio has
+    # wired up events, so a click right after first paint isn't silently lost.
+    ai_fab = gr.Button("", elem_id="ai-fab", elem_classes=["idle"], interactive=False)
     with gr.Row(visible=False, elem_id="ai-panel", equal_height=False) as ai_panel:
         ai_close = gr.Button("×", elem_id="ai-close")
         ai_bot = gr.HTML(AI_BOT_SVG, elem_id="ai-bot", elem_classes=["idle"])
         ai_bubble = gr.HTML(elem_id="ai-bubble", autoscroll=True)
 
     _bot_outputs = [bot_open, ai_panel, ai_fab, ai_bubble, ai_bot]
+    # Separate from the slow load_view load: this one is instant (no backend call).
+    demo.load(lambda: gr.update(interactive=True), inputs=None, outputs=ai_fab,
+              queue=False, show_progress="hidden")
+    # The js preprocessor replaces the bot_open State with whether the panel is
+    # actually on screen, so open/close always matches what the user sees even
+    # if the State ever drifts. (getClientRects, not offsetParent: the panel is
+    # position:fixed, whose offsetParent is always null.) trigger_mode="once"
+    # ignores a second click while this quick toggle is in flight, so a
+    # double-click can't open and immediately close the panel.
     ai_fab.click(
         toggle_bot,
         inputs=[bot_open, role, seniority, date_range],
         outputs=_bot_outputs,
-        trigger_mode="multiple",
+        js="""(isOpen, role, seniority, dateRange) => {
+            const panel = document.querySelector('#ai-panel');
+            const visible = !!panel && panel.getClientRects().length > 0;
+            return [visible, role, seniority, dateRange];
+        }""",
+        trigger_mode="once",
         queue=False,
         show_progress="hidden",
     ).then(
@@ -1171,7 +1208,7 @@ with demo.route("Resume Matcher", "/explore", show_in_navbar=False):
                 "Upload your resume and we'll find the provide the most recommended job openings based on your background.",
                 elem_id="app-subtitle",
             )
-            gr.Markdown("(Be aware that recommendations are based off of jobs in our database, which may not be comprehensive.)",
+            gr.Markdown("(Be aware that recommendations are based off of web-scraped jobs in our database, which may not be comprehensive.)",
                 elem_id="app-subtitle"
             )
         with gr.Column(scale=1, min_width=180, elem_id="nav-col"):

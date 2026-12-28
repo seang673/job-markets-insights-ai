@@ -1,8 +1,23 @@
+import logging
+
 import chromadb
 from chromadb.config import Settings
 
-#Initialize the ChromaDB client (persistent storage using DuckDB + Parquet)
-client = chromadb.PersistentClient(path="vector_store")
+#ChromaDB telemetry only reports anonymous usage counts to Chroma's own PostHog
+#project (never visible to us). chromadb 0.4.24 calls the old 3-arg
+#posthog.capture(user_id, event, props) on every query, which posthog>=6
+#rejects with a TypeError, logged as "Failed to send telemetry event ...".
+#Setting anonymized_telemetry=False alone does NOT stop that log: chroma still
+#makes the call and relies on posthog.disabled to no-op, but the TypeError is
+#raised before posthog checks the flag. So we also mute that one logger (it
+#only ever logs telemetry failures). Nothing is sent either way.
+logging.getLogger("chromadb.telemetry.product.posthog").setLevel(logging.CRITICAL)
+
+#Initialize the ChromaDB client (persistent storage using DuckDB + Parquet).
+client = chromadb.PersistentClient(
+    path="vector_store",
+    settings=Settings(anonymized_telemetry=False),
+)
 
 #Create or load collection
 collection = client.get_or_create_collection(name="jobs", metadata={"hnsw:space": "cosine"})

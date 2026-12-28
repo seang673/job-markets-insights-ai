@@ -39,7 +39,7 @@ Use exactly these three parts, separated by a blank line:
 
 2. Two lines, each listing the top 5 items in count order with their counts in parentheses:
 Top skills: A (n), B (n), C (n), D (n), E (n)
-Top tech: X (n), Y (n), Z (n), W (n), V (n)
+Top tech (languages/frameworks): X (n), Y (n), Z (n), W (n), V (n)
 (List fewer if fewer exist.)
 
 3. The line "How to stand out:" followed by exactly 3 lines, each starting with "• ". Each line is one
